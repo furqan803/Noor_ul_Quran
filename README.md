@@ -14,16 +14,6 @@ An offline-first Android Quran reading app built with **Kotlin** and **Jetpack C
 - **6 Reading Themes & Full Bundled Fonts:** Classic Green (default), Blue, Dark (Charcoal & Gold), Dusk (Midnight Blue), Night, and Sepia themes, with complete Arabic (`Scheherazade New`) and Urdu (`Gulzar`, `Noto Nastaliq Urdu`) fonts.
 - **In-App Auto-Updates (No Uninstall Needed):** Checks GitHub Releases automatically on startup and via **Settings → Check Update** or **⋮ → Check for Updates**, downloading and installing newer signed releases directly in-place.
 
-## Publishing an In-Place Update
-
-1. Add your single permanent release keystore once in **GitHub Repository Settings → Secrets and variables → Actions**:
-   - `KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`
-2. Whenever you push changes, tag a new version and push the tag:
-   ```bash
-   git tag v1.0.1
-   git push origin v1.0.1
-   ```
-3. GitHub Actions (`.github/workflows/release.yml`) automatically builds a signed APK with an incremented `versionCode` and publishes it to GitHub Releases. Existing users immediately see the in-app **Update** prompt and upgrade without uninstalling.
 
 ## Building Locally
 
