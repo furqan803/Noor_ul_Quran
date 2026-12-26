@@ -63,7 +63,8 @@ jobs:
         if: ${{ secrets.KEYSTORE_BASE64 != '' }}
         shell: bash
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > "${GITHUB_WORKSPACE}/release-keystore.jks"
+          printf '%s' "${{ secrets.KEYSTORE_BASE64 }}" | tr -d '[:space:]' | base64 --decode > "${GITHUB_WORKSPACE}/release-keystore.jks"
+          test -s "${GITHUB_WORKSPACE}/release-keystore.jks"
           echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/release-keystore.jks" >> "$GITHUB_ENV"
 
       - name: Build installable APK
