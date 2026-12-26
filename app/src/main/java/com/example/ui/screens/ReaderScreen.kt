@@ -78,6 +78,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -93,6 +94,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.audio.AudioPhase
 import com.example.data.audio.AudioPlayerState
 import com.example.data.local.CollectionEntity
 import com.example.data.local.NoteEntity
@@ -106,6 +108,7 @@ import com.example.data.model.SurahWithAyahs
 import com.example.data.model.UrduFontChoice
 import com.example.data.model.UrduTranslator
 import com.example.ui.components.AyahCard
+import com.example.ui.components.LiveUrduTranslationCard
 import com.example.ui.components.MiniAudioPlayerBar
 import com.example.ui.components.MushafFlowCard
 import com.example.ui.components.SurahHeroHeader
@@ -279,8 +282,14 @@ fun ReaderScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val liveSubtitle = if (audioState.isActive && audioState.currentAyah != null) {
+                                        val phaseLabel = if (audioState.phase == AudioPhase.URDU) "Urdu Translation" else "Recitation"
+                                        "Ayah ${audioState.currentAyah.numberInSurah} / ${audioState.totalAyahs} · $phaseLabel"
+                                    } else {
+                                        uiState.subtitle
+                                    }
                                     Text(
-                                        text = uiState.subtitle,
+                                        text = liveSubtitle,
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                         color = colors.headerContentMuted,
                                         maxLines = 1,
@@ -322,9 +331,37 @@ fun ReaderScreen(
                             modifier = Modifier.size(21.dp)
                         )
                     }
+                    val readyFlatItems = remember(uiState, settings.readerViewMode) {
+                        val ready = uiState as? ReaderUiState.Ready ?: return@remember emptyList<ReaderListItem>()
+                        buildList {
+                            ready.sections.forEach { section ->
+                                val startsAtBeginning = section.ayahs.firstOrNull()?.numberInSurah == 1
+                                val showBismillah = startsAtBeginning &&
+                                    section.surah.id != 1 &&
+                                    section.surah.id != 9
+                                add(ReaderListItem.Header(section.surah, showBismillah))
+
+                                if (settings.readerViewMode == ReaderViewMode.MUSHAF) {
+                                    add(ReaderListItem.MushafBlock(section.surah, section.ayahs))
+                                } else {
+                                    section.ayahs.forEach { ayah ->
+                                        add(ReaderListItem.AyahItem(section.surah, ayah, section.ayahs))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (primarySection != null) {
                         IconButton(
-                            onClick = { onPlaySection(primarySection) },
+                            onClick = {
+                                val visibleItem = readyFlatItems.getOrNull(listState.firstVisibleItemIndex)
+                                if (visibleItem is ReaderListItem.AyahItem) {
+                                    onPlayFromAyah(visibleItem.surah, visibleItem.allInSurah, visibleItem.ayah)
+                                } else {
+                                    onPlaySection(primarySection)
+                                }
+                            },
                             modifier = Modifier.testTag("reader_play_surah_button")
                         ) {
                             Icon(
@@ -462,6 +499,8 @@ fun ReaderScreen(
                     var expandedAyahGlobal by remember(uiState) {
                         mutableStateOf<Int?>(null)
                     }
+                    val urduOffsetsByGlobal = remember(uiState) { mutableStateMapOf<Int, Int>() }
+                    val mushafLineYByGlobal = remember(uiState) { mutableStateMapOf<Int, Int>() }
 
                     LaunchedEffect(uiState.scrollToGlobalAyah, flatItems) {
                         val target = uiState.scrollToGlobalAyah ?: return@LaunchedEffect
@@ -470,6 +509,81 @@ fun ReaderScreen(
                         }
                         if (idx >= 0) {
                             listState.scrollToItem(idx)
+                        }
+                    }
+
+                    // Keep the screen smoothly scrolled to the exact Ayah & phase (Arabic vs Urdu translation) being recited
+                    val activeAudioGlobal = if (audioState.isActive) audioState.currentAyah?.globalNumber else null
+                    val activeAudioPhase = if (audioState.isActive) audioState.phase else null
+                    val activeUrduOffsetPx = activeAudioGlobal?.let { urduOffsetsByGlobal[it] } ?: 0
+                    val activeMushafLineYPx = activeAudioGlobal?.let { mushafLineYByGlobal[it] } ?: 0
+
+                    suspend fun scrollToActiveAudioTarget() {
+                        val targetGlobal = activeAudioGlobal ?: return
+                        if (settings.readerViewMode == ReaderViewMode.MUSHAF) {
+                            val mushafIdx = flatItems.indexOfFirst {
+                                it is ReaderListItem.MushafBlock && it.ayahs.any { a -> a.globalNumber == targetGlobal }
+                            }
+                            if (mushafIdx >= 0) {
+                                val lineY = mushafLineYByGlobal[targetGlobal] ?: 0
+                                listState.animateScrollToItem(
+                                    index = mushafIdx,
+                                    scrollOffset = (lineY - 56).coerceAtLeast(0)
+                                )
+                            }
+                            return
+                        }
+
+                        val idx = flatItems.indexOfFirst {
+                            it is ReaderListItem.AyahItem && it.ayah.globalNumber == targetGlobal
+                        }
+                        if (idx >= 0) {
+                            if (activeAudioPhase == AudioPhase.URDU) {
+                                val urduTop = urduOffsetsByGlobal[targetGlobal] ?: 0
+                                val scrollOffset = if (urduTop > 220) {
+                                    (urduTop - 36).coerceAtLeast(0)
+                                } else {
+                                    0
+                                }
+                                listState.animateScrollToItem(index = idx, scrollOffset = scrollOffset)
+                            } else {
+                                listState.animateScrollToItem(index = idx, scrollOffset = 0)
+                            }
+                        }
+                    }
+
+                    LaunchedEffect(activeAudioGlobal) {
+                        if (activeAudioGlobal != null) {
+                            autoScrollActive = false
+                            val currentSurah = audioState.currentSurah
+                            val currentAyah = audioState.currentAyah
+                            if (currentSurah != null && currentAyah != null) {
+                                onMarkLastRead(currentSurah, currentAyah)
+                            }
+                        }
+                    }
+
+                    LaunchedEffect(activeAudioGlobal, activeAudioPhase, flatItems, settings.readerViewMode) {
+                        if (activeAudioGlobal == null) return@LaunchedEffect
+                        if (activeAudioPhase == AudioPhase.URDU) {
+                            delay(60)
+                        }
+                        scrollToActiveAudioTarget()
+                    }
+
+                    // Secondary sync once Urdu section layout position is measured for a newly composed tall Ayah card
+                    LaunchedEffect(activeAudioGlobal, activeAudioPhase, activeUrduOffsetPx, settings.readerViewMode) {
+                        if (activeAudioGlobal == null || settings.readerViewMode == ReaderViewMode.MUSHAF) return@LaunchedEffect
+                        if (activeAudioPhase == AudioPhase.URDU && activeUrduOffsetPx > 220) {
+                            scrollToActiveAudioTarget()
+                        }
+                    }
+
+                    // Secondary sync for Mushaf mode once exact line Y coordinate is computed by TextLayoutResult
+                    LaunchedEffect(activeAudioGlobal, activeMushafLineYPx, settings.readerViewMode) {
+                        if (activeAudioGlobal == null || settings.readerViewMode != ReaderViewMode.MUSHAF) return@LaunchedEffect
+                        if (activeMushafLineYPx > 0) {
+                            scrollToActiveAudioTarget()
                         }
                     }
 
@@ -541,7 +655,11 @@ fun ReaderScreen(
                                     start = 12.dp,
                                     end = 12.dp,
                                     top = 12.dp,
-                                    bottom = if (audioState.isActive) 250.dp else 96.dp
+                                    bottom = when {
+                                        audioState.isActive && settings.readerViewMode == ReaderViewMode.MUSHAF && audioState.phase == AudioPhase.URDU -> 420.dp
+                                        audioState.isActive -> 320.dp
+                                        else -> 96.dp
+                                    }
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
@@ -559,7 +677,11 @@ fun ReaderScreen(
                                             MushafFlowCard(
                                                 ayahs = item.ayahs,
                                                 settings = settings,
-                                                activePlayingGlobalNumber = if (audioState.isActive) audioState.currentAyah?.globalNumber else null
+                                                activePlayingGlobalNumber = activeAudioGlobal,
+                                                activeAudioPhase = activeAudioPhase,
+                                                onActiveAyahLineY = { globalNum, lineY ->
+                                                    mushafLineYByGlobal[globalNum] = lineY
+                                                }
                                             )
                                         }
 
@@ -569,13 +691,15 @@ fun ReaderScreen(
                                             val words = uiState.wordMeaningsBySurah[surah.id]
                                                 ?.get(ayah.numberInSurah)
                                                 .orEmpty()
+                                            val isThisAyahPlaying = activeAudioGlobal == ayah.globalNumber
                                             AyahCard(
                                                 surah = surah,
                                                 ayah = ayah,
                                                 words = words,
                                                 isBookmarked = ayah.globalNumber in bookmarkedIds,
                                                 isExpandedActions = expandedAyahGlobal == ayah.globalNumber,
-                                                isAudioPlaying = audioState.isActive && audioState.currentAyah?.globalNumber == ayah.globalNumber,
+                                                isAudioPlaying = isThisAyahPlaying,
+                                                activeAudioPhase = if (isThisAyahPlaying) activeAudioPhase else null,
                                                 note = notesMap[ayah.globalNumber],
                                                 settings = settings,
                                                 onToggleBookmark = { onToggleBookmark(surah, ayah) },
@@ -596,6 +720,9 @@ fun ReaderScreen(
                                                         ayah.globalNumber
                                                     }
                                                     onMarkLastRead(surah, ayah)
+                                                },
+                                                onUrduSectionTopOffset = { topPx ->
+                                                    urduOffsetsByGlobal[ayah.globalNumber] = topPx
                                                 }
                                             )
                                         }
@@ -733,24 +860,44 @@ fun ReaderScreen(
                                 }
                             }
 
-                            // Audio Player Sheet Bar (matches screenshot 180055)
+                            // Audio Player Sheet Bar (+ Live Urdu Translation Card in Mushaf mode during Urdu audio)
                             if (audioState.isActive) {
-                                MiniAudioPlayerBar(
-                                    audioState = audioState,
-                                    onTogglePlayPause = onTogglePlayPause,
-                                    onPrevious = onPreviousAyah,
-                                    onNext = onNextAyah,
-                                    onSeekTo = onSeekTo,
-                                    onSkipBy = onSkipBy,
-                                    onToggleRepeat = onToggleRepeat,
-                                    onTogglePlayUrdu = onPlayUrduAudioChange,
-                                    onOpenReciterPicker = { showReciterSheet = true },
-                                    onStop = onStopAudio,
+                                Column(
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .navigationBarsPadding()
-                                        .padding(12.dp)
-                                )
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    val playingSurah = audioState.currentSurah
+                                    val playingAyah = audioState.currentAyah
+                                    if (settings.readerViewMode == ReaderViewMode.MUSHAF &&
+                                        audioState.phase == AudioPhase.URDU &&
+                                        playingSurah != null &&
+                                        playingAyah != null
+                                    ) {
+                                        LiveUrduTranslationCard(
+                                            surah = playingSurah,
+                                            ayah = playingAyah,
+                                            settings = settings
+                                        )
+                                    }
+                                    MiniAudioPlayerBar(
+                                        audioState = audioState,
+                                        onTogglePlayPause = onTogglePlayPause,
+                                        onPrevious = onPreviousAyah,
+                                        onNext = onNextAyah,
+                                        onSeekTo = onSeekTo,
+                                        onSkipBy = onSkipBy,
+                                        onToggleRepeat = onToggleRepeat,
+                                        onTogglePlayUrdu = onPlayUrduAudioChange,
+                                        onOpenReciterPicker = { showReciterSheet = true },
+                                        onStop = onStopAudio,
+                                        onJumpToPlayingAyah = {
+                                            scope.launch { scrollToActiveAudioTarget() }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }

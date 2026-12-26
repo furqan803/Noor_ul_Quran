@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -67,6 +68,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,6 +82,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -595,36 +599,62 @@ fun MushafFlowCard(
     ayahs: List<Ayah>,
     settings: ReaderSettings,
     activePlayingGlobalNumber: Int?,
+    activeAudioPhase: AudioPhase? = null,
+    onActiveAyahLineY: ((Int, Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalAasanColors.current
     val markerColor = colors.arabicAccent.copy(alpha = 0.72f)
-    val activeBgColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+    val activeBgColor = if (activeAudioPhase == AudioPhase.URDU) {
+        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+    }
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
-    val mushafAnnotated = buildAnnotatedString {
-        ayahs.forEachIndexed { index, ayah ->
-            val isPlaying = ayah.globalNumber == activePlayingGlobalNumber
-            if (isPlaying) {
-                withStyle(SpanStyle(background = activeBgColor)) {
+    val (mushafAnnotated, ayahOffsets) = remember(ayahs, activePlayingGlobalNumber, activeAudioPhase, settings.arabicFontSizeSp, markerColor, activeBgColor) {
+        val offsets = HashMap<Int, Int>(ayahs.size)
+        val built = buildAnnotatedString {
+            ayahs.forEachIndexed { index, ayah ->
+                offsets[ayah.globalNumber] = length
+                val isPlaying = ayah.globalNumber == activePlayingGlobalNumber
+                if (isPlaying) {
+                    withStyle(
+                        SpanStyle(
+                            background = activeBgColor,
+                            color = colors.arabicAccent
+                        )
+                    ) {
+                        append(ayah.arabicText)
+                    }
+                } else {
                     append(ayah.arabicText)
                 }
-            } else {
-                append(ayah.arabicText)
-            }
-            append(" ")
-            withStyle(
-                SpanStyle(
-                    color = markerColor,
-                    fontSize = (settings.arabicFontSizeSp * 0.74f).sp
-                )
-            ) {
-                append("﴿${ayah.numberInSurah.toArabicDigits()}﴾")
-            }
-            if (index != ayahs.lastIndex) {
-                append("  ")
+                append(" ")
+                withStyle(
+                    SpanStyle(
+                        color = markerColor,
+                        fontSize = (settings.arabicFontSizeSp * 0.74f).sp
+                    )
+                ) {
+                    append("﴿${ayah.numberInSurah.toArabicDigits()}﴾")
+                }
+                if (index != ayahs.lastIndex) {
+                    append("  ")
+                }
             }
         }
+        built to offsets
+    }
+
+    LaunchedEffect(activePlayingGlobalNumber, textLayoutResult, ayahOffsets) {
+        val target = activePlayingGlobalNumber ?: return@LaunchedEffect
+        val layout = textLayoutResult ?: return@LaunchedEffect
+        val charOffset = ayahOffsets[target] ?: return@LaunchedEffect
+        val clamped = charOffset.coerceIn(0, (mushafAnnotated.length - 1).coerceAtLeast(0))
+        val line = layout.getLineForOffset(clamped)
+        val lineTopPx = layout.getLineTop(line).toInt()
+        onActiveAyahLineY?.invoke(target, lineTopPx)
     }
 
     val ruleColor = colors.mushafRuleLine
@@ -661,6 +691,65 @@ fun MushafFlowCard(
                         }
                     }
             )
+        }
+    }
+}
+
+@Composable
+fun LiveUrduTranslationCard(
+    surah: SurahInfo,
+    ayah: Ayah,
+    settings: ReaderSettings,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalAasanColors.current
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 6.dp,
+        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VolumeUp,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Urdu Translation · ${surah.englishName} ${surah.id}:${ayah.numberInSurah}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                Text(
+                    text = ayah.translationFor(settings.urduTranslator),
+                    style = urduTextStyle(settings.urduFontSizeSp, settings.urduFontChoice),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }
@@ -707,6 +796,7 @@ fun AyahCard(
     isBookmarked: Boolean,
     isExpandedActions: Boolean,
     isAudioPlaying: Boolean,
+    activeAudioPhase: AudioPhase? = null,
     note: NoteEntity?,
     settings: ReaderSettings,
     onToggleBookmark: () -> Unit,
@@ -716,13 +806,13 @@ fun AyahCard(
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onTapAyah: () -> Unit,
+    onUrduSectionTopOffset: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalAasanColors.current
-    val containerColor = when {
-        isAudioPlaying -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.32f)
-        else -> MaterialTheme.colorScheme.surface
-    }
+    val isArabicPlaying = isAudioPlaying && activeAudioPhase != AudioPhase.URDU
+    val isUrduPlaying = isAudioPlaying && activeAudioPhase == AudioPhase.URDU
+    val containerColor = MaterialTheme.colorScheme.surface
     val borderColor = when {
         isAudioPlaying -> MaterialTheme.colorScheme.primary
         isExpandedActions -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
@@ -732,13 +822,14 @@ fun AyahCard(
     val selectedUrduFont = urduFontFamilyFor(settings.urduFontChoice)
     val showWordMeanings = settings.readerViewMode == ReaderViewMode.WORD_BY_WORD &&
         words.isNotEmpty()
+    val shouldShowUrduSection = settings.showUrduTranslation || isUrduPlaying
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .border(
-                width = if (isAudioPlaying) 1.4.dp else 0.7.dp,
+                width = if (isAudioPlaying) 1.5.dp else 0.7.dp,
                 color = borderColor,
                 shape = RoundedCornerShape(16.dp)
             )
@@ -746,24 +837,64 @@ fun AyahCard(
             .testTag("ayah_card_${surah.id}_${ayah.numberInSurah}"),
         shape = RoundedCornerShape(16.dp),
         color = containerColor,
-        shadowElevation = 1.dp
+        shadowElevation = if (isAudioPlaying) 3.dp else 1.dp
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
-            // 1. Full Arabic Ayah (clean centered Mushaf script)
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                Text(
-                    text = ayah.arabicText,
-                    style = arabicTextStyle(settings.arabicFontSizeSp),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
+            // 1. Full Arabic Ayah (highlighted cleanly when Arabic recitation is playing)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isArabicPlaying) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                } else {
+                    Color.Transparent
+                },
+                border = if (isArabicPlaying) {
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                } else null,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 4.dp)
-                )
+                        .padding(
+                            horizontal = if (isArabicPlaying) 10.dp else 4.dp,
+                            vertical = if (isArabicPlaying) 8.dp else 4.dp
+                        ),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (isArabicPlaying) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VolumeUp,
+                                contentDescription = "Reciting Arabic",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Reciting Ayah ${ayah.numberInSurah}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                        Text(
+                            text = ayah.arabicText,
+                            style = arabicTextStyle(settings.arabicFontSizeSp),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -870,58 +1001,104 @@ fun AyahCard(
                 }
             }
 
-            // 3. Full Sentence Urdu Translation
-            if (settings.showUrduTranslation) {
+            // 3. Full Sentence Urdu Translation (highlighted & auto-scrolled when Urdu audio is playing)
+            if (shouldShowUrduSection) {
                 Spacer(modifier = Modifier.height(12.dp))
                 if (showWordMeanings) {
                     HorizontalDivider(color = colors.cardDivider, thickness = 0.8.dp)
                     Spacer(modifier = Modifier.height(10.dp))
                 }
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    if (settings.readerViewMode == ReaderViewMode.DUAL_URDU) {
-                        Text(
-                            text = UrduTranslator.JALANDHRY.urduLabel,
-                            fontFamily = selectedUrduFont,
-                            fontSize = 12.sp,
-                            lineHeight = 22.sp,
-                            color = colors.arabicAccent,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            text = ayah.urduText,
-                            style = urduTextStyle(settings.urduFontSizeSp, settings.urduFontChoice),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        HorizontalDivider(color = colors.cardDivider, thickness = 0.6.dp)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = UrduTranslator.MAUDUDI.urduLabel,
-                            fontFamily = selectedUrduFont,
-                            fontSize = 12.sp,
-                            lineHeight = 22.sp,
-                            color = colors.metadataFooter,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            text = ayah.maududiUrduText.ifBlank { ayah.urduText },
-                            style = urduTextStyle(settings.urduFontSizeSp, settings.urduFontChoice),
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isUrduPlaying) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.58f)
                     } else {
-                        Text(
-                            text = ayah.translationFor(settings.urduTranslator),
-                            style = urduTextStyle(settings.urduFontSizeSp, settings.urduFontChoice),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        Color.Transparent
+                    },
+                    border = if (isUrduPlaying) {
+                        BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
+                    } else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            onUrduSectionTopOffset?.invoke(coords.positionInParent().y.toInt())
+                        }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = if (isUrduPlaying) 10.dp else 0.dp,
+                                vertical = if (isUrduPlaying) 8.dp else 0.dp
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (isUrduPlaying) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(bottom = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.VolumeUp,
+                                    contentDescription = "Playing Urdu Translation",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Urdu Translation · Ayah ${ayah.numberInSurah}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                            if (settings.readerViewMode == ReaderViewMode.DUAL_URDU) {
+                                Text(
+                                    text = UrduTranslator.JALANDHRY.urduLabel,
+                                    fontFamily = selectedUrduFont,
+                                    fontSize = 12.sp,
+                                    lineHeight = 22.sp,
+                                    color = colors.arabicAccent,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text(
+                                    text = ayah.urduText,
+                                    style = urduTextStyle(settings.urduFontSizeSp, settings.urduFontChoice),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                HorizontalDivider(color = colors.cardDivider, thickness = 0.6.dp)
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = UrduTranslator.MAUDUDI.urduLabel,
+                                    fontFamily = selectedUrduFont,
+                                    fontSize = 12.sp,
+                                    lineHeight = 22.sp,
+                                    color = colors.metadataFooter,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text(
+                                    text = ayah.maududiUrduText.ifBlank { ayah.urduText },
+                                    style = urduTextStyle(settings.urduFontSizeSp, settings.urduFontChoice),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                Text(
+                                    text = ayah.translationFor(settings.urduTranslator),
+                                    style = urduTextStyle(settings.urduFontSizeSp, settings.urduFontChoice),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -969,9 +1146,9 @@ fun AyahCard(
                 )
             }
 
-            // 6. Contextual Action Bar — smoothly expands on tap (keeps reading cards uncluttered!)
+            // 6. Contextual Action Bar — smoothly expands on tap (keeps active reading card clean & compact!)
             AnimatedVisibility(
-                visible = isExpandedActions || isAudioPlaying,
+                visible = isExpandedActions,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {
@@ -1310,6 +1487,7 @@ fun MiniAudioPlayerBar(
     onTogglePlayUrdu: (Boolean) -> Unit,
     onOpenReciterPicker: () -> Unit,
     onStop: () -> Unit,
+    onJumpToPlayingAyah: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalAasanColors.current
@@ -1488,9 +1666,9 @@ fun MiniAudioPlayerBar(
                     .height(26.dp)
             )
 
-            // Timestamps + Playing Ayah X of Y
+            // Timestamps + Playing Ayah X of Y (tap to jump screen straight to active Ayah)
             val ayahNum = audioState.currentAyah?.numberInSurah ?: 1
-            val phaseSuffix = if (audioState.phase == AudioPhase.URDU) " · Urdu" else ""
+            val phaseSuffix = if (audioState.phase == AudioPhase.URDU) " · Urdu Translation" else " · Arabic"
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1504,15 +1682,18 @@ fun MiniAudioPlayerBar(
                 Text(
                     text = audioState.errorMessage
                         ?: "Playing Ayah $ayahNum of ${audioState.totalAyahs}$phaseSuffix",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = if (audioState.errorMessage != null) {
                         MaterialTheme.colorScheme.error
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        colors.pillContent
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp)
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = onJumpToPlayingAyah != null) { onJumpToPlayingAyah?.invoke() }
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
                 )
                 Text(
                     text = formatMillis(audioState.durationMs),

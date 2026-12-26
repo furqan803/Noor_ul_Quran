@@ -261,15 +261,19 @@ class QuranAudioManager(context: Context) {
                     startProgressTracker()
                 }
                 setOnCompletionListener {
-                    handleCompletion()
+                    scope.launch {
+                        handleCompletion()
+                    }
                 }
                 setOnErrorListener { _, _, _ ->
-                    _state.update {
-                        it.copy(
-                            isBuffering = false,
-                            isPlaying = false,
-                            errorMessage = "Audio unavailable offline. Connect to internet or download Surah."
-                        )
+                    scope.launch {
+                        _state.update {
+                            it.copy(
+                                isBuffering = false,
+                                isPlaying = false,
+                                errorMessage = "Audio unavailable offline. Connect to internet or download Surah."
+                            )
+                        }
                     }
                     true
                 }
